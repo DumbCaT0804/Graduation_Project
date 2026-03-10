@@ -89,3 +89,27 @@ sys_uptime(void)
   release(&tickslock);
   return xticks;
 }
+
+// kernel/sysproc.c
+
+uint64
+sys_meminfo(void)
+{
+  uint64 st_addr; // User pointer to struct memstat
+  struct memstat stat;
+  struct proc *p = myproc();
+
+  // Retrieve the pointer argument from register a0
+  // argaddr returns void in xv6-riscv, so we just call it directly.
+  argaddr(0, &st_addr);
+
+  // Fetch the statistics from the kalloc subsystem
+  kmeminfo(&stat);
+
+  // Safely copy the kernel structure to user space.
+  // This is where xv6 actually checks if st_addr is a valid user address!
+  if(copyout(p->pagetable, st_addr, (char *)&stat, sizeof(stat)) < 0)
+    return -1;
+
+  return 0;
+}

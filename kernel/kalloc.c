@@ -80,3 +80,24 @@ kalloc(void)
     memset((char*)r, 5, PGSIZE); // fill with junk
   return (void*)r;
 }
+
+void
+kmeminfo(struct memstat *stat)
+{
+  struct run *r;
+  uint64 free_pages = 0;
+
+  // We must acquire the lock to safely traverse the freelist
+  acquire(&kmem.lock);
+  r = kmem.freelist;
+  while(r) {
+    free_pages++;
+    r = r->next;
+  }
+  release(&kmem.lock);
+
+  stat->free_bytes = free_pages * PGSIZE;
+  // Total managed memory is from the end of kernel data/code to PHYSTOP
+  stat->total_bytes = (uint64)PHYSTOP - PGROUNDUP((uint64)end);
+  stat->allocated_bytes = stat->total_bytes - stat->free_bytes;
+}

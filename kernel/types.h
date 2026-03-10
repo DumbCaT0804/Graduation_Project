@@ -8,3 +8,9 @@ typedef unsigned int  uint32;
 typedef unsigned long uint64;
 
 typedef uint64 pde_t;
+
+struct memstat {
+    uint64 total_bytes;
+    uint64 free_bytes;
+    uint64 allocated_bytes;
+};
