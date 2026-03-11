@@ -90,8 +90,6 @@ sys_uptime(void)
   return xticks;
 }
 
-// kernel/sysproc.c
-
 uint64
 sys_meminfo(void)
 {

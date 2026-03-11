@@ -26,7 +26,7 @@ struct {
 void
 kinit()
 {
-  initlock(&kmem.lock, "kmem");
+  initlock(&kmem.lock, "kmem"); // initialize the spinlock for the kernel memory allocator
   freerange(end, (void*)PHYSTOP);
 }
 
@@ -87,7 +87,7 @@ kmeminfo(struct memstat *stat)
   struct run *r;
   uint64 free_pages = 0;
 
-  // We must acquire the lock to safely traverse the freelist
+  // Acquire the lock to safely traverse the freelist
   acquire(&kmem.lock);
   r = kmem.freelist;
   while(r) {
