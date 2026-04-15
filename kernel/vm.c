@@ -116,6 +116,14 @@ walkaddr(pagetable_t pagetable, uint64 va)
     return 0;
 
   pte = walk(pagetable, va, 0);
+  if (pte != 0 && (*pte & PTE_V) && (*pte & PTE_COW)) {
+    if (cow_alloc(pagetable, va) < 0) {
+      return 0;
+    }
+    // 深拷贝后重新获取更新的 PTE
+    pte = walk(pagetable, va, 0); 
+  }
+
   if(pte == 0 || (*pte & PTE_V) == 0) {
     struct proc *p = myproc();
     // 检查地址合法性
@@ -319,30 +327,33 @@ uvmfree(pagetable_t pagetable, uint64 sz)
 // physical memory.
 // returns 0 on success, -1 on failure.
 // frees any allocated pages on failure.
-int
-uvmcopy(pagetable_t old, pagetable_t new, uint64 sz)
-{
+// kernel/vm.c
+int uvmcopy(pagetable_t old, pagetable_t new, uint64 sz) {
   pte_t *pte;
   uint64 pa, i;
   uint flags;
-  char *mem;
 
   for(i = 0; i < sz; i += PGSIZE){
     if((pte = walk(old, i, 0)) == 0)
-      //panic("uvmcopy: pte should exist");
-      continue;
+      continue; 
     if((*pte & PTE_V) == 0)
-      //panic("uvmcopy: page not present");
-      continue;
+      continue; 
+
     pa = PTE2PA(*pte);
     flags = PTE_FLAGS(*pte);
-    if((mem = kalloc()) == 0)
-      goto err;
-    memmove(mem, (char*)pa, PGSIZE);
-    if(mappages(new, i, PGSIZE, (uint64)mem, flags) != 0){
-      kfree(mem);
+
+    
+    if ((flags & PTE_W) || (flags & PTE_COW)) {
+      flags = (flags & ~PTE_W) | PTE_COW; 
+
+      *pte = PA2PTE(pa) | flags;
+    }
+
+    if(mappages(new, i, PGSIZE, pa, flags) != 0){
       goto err;
     }
+
+    kref_inc((void*)pa); 
   }
   return 0;
 
@@ -455,4 +466,36 @@ copyinstr(pagetable_t pagetable, char *dst, uint64 srcva, uint64 max)
   } else {
     return -1;
   }
+}
+
+int cow_alloc(pagetable_t pagetable, uint64 va) {
+  if (va >= MAXVA) return -1;
+  
+  va = PGROUNDDOWN(va);
+  pte_t *pte = walk(pagetable, va, 0);
+  
+  // 1. 如果页表项不存在，或有效位为 0，说明它是【延迟分配页】，返回 -2
+  if (pte == 0 || (*pte & PTE_V) == 0) return -2; 
+  
+  // 2. 如果没有 COW 标记，说明它也不是 COW 页，返回 -2
+  if ((*pte & PTE_COW) == 0) return -2; 
+
+  // 3. 确信是 COW 页，开始深拷贝
+  uint64 pa = PTE2PA(*pte);
+  char *new_page = kalloc();
+  if (new_page == 0) return -1; // OOM 致命错误，返回 -1
+  
+  memmove(new_page, (char*)pa, PGSIZE);
+  
+  uint flags = PTE_FLAGS(*pte);
+  flags = (flags & ~PTE_COW) | PTE_W; // 清除 COW，恢复写权限
+  
+  uvmunmap(pagetable, va, 1, 0); 
+  if (mappages(pagetable, va, PGSIZE, (uint64)new_page, flags) != 0) {
+    kfree(new_page);
+    return -1; // 映射失败，返回 -1
+  }
+  
+  kfree((void*)pa); // 减少原共享页的引用计数
+  return 0; // COW 处理成功
 }

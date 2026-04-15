@@ -52,7 +52,6 @@ usertrap(void)
   
   if(r_scause() == 8){
     // system call
-
     if(killed(p))
       exit(-1);
 
@@ -69,26 +68,47 @@ usertrap(void)
     // ok
   } else if (r_scause() == 13 || r_scause() == 15) {
     uint64 fault_va = r_stval();
+    int is_lazy = 1; // 默认假设需要走延迟分配逻辑
 
-    if (fault_va >= p->sz || fault_va < p->trapframe->sp) {
-      printf("usertrap: out of bounds or guard page access, va=%p, pid=%d\n", fault_va, p->pid);
-      p->killed = 1; 
-    } else {
-      char *mem = kalloc();
-      if (mem == 0) {
-        printf("usertrap: out of memory\n");
+    // 1. 优先处理 COW (写时复制) - 仅针对 Store Page Fault (15)
+    // 注意：这里绝不能做 p->trapframe->sp 的边界拦截，因为栈页和数据页也可能是 COW 共享页！
+    if (r_scause() == 15) {
+      int cow_ret = cow_alloc(p->pagetable, fault_va);
+      if (cow_ret == 0) {
+        is_lazy = 0; // COW 处理成功，取消延迟分配动作
+      } else if (cow_ret == -1) {
+        printf("usertrap: COW allocation failed (OOM)\n");
         p->killed = 1;
+        is_lazy = 0; // 发生致命错误，杀死进程，取消延迟分配动作
+      }
+      // 如果 cow_ret == -2，说明这不是 COW 页，is_lazy 保持为 1，交由下方的延迟分配处理
+    }
+
+    // 2. 处理延迟分配 (Lazy Allocation)
+    if (is_lazy && p->killed == 0) {
+      // 只有在确定是延迟分配时，才进行严厉的边界检查！
+      // 延迟分配的合法虚拟地址必须在堆区：即小于 p->sz，且不能越界到栈或 Guard Page 下方
+      if (fault_va >= p->sz || fault_va < p->trapframe->sp) {
+        printf("usertrap: out of bounds or guard page access, va=%p, pid=%d\n", fault_va, p->pid);
+        p->killed = 1; 
       } else {
-        memset(mem, 0, PGSIZE);
-        uint64 align_va = PGROUNDDOWN(fault_va);
-        
-        if (mappages(p->pagetable, align_va, PGSIZE, (uint64)mem, PTE_W|PTE_R|PTE_U) != 0) {
-          kfree(mem);
-          p->killed = 1; 
+        char *mem = kalloc();
+        if (mem == 0) {
+          printf("usertrap: out of memory (Lazy Alloc)\n");
+          p->killed = 1;
+        } else {
+          memset(mem, 0, PGSIZE);
+          uint64 align_va = PGROUNDDOWN(fault_va);
+          
+          if (mappages(p->pagetable, align_va, PGSIZE, (uint64)mem, PTE_W|PTE_R|PTE_U) != 0) {
+            kfree(mem);
+            p->killed = 1; 
+          }
         }
       }
     }
   } else {
+    // 处理其他未知的 Trap
     printf("usertrap(): unexpected scause %p pid=%d\n", r_scause(), p->pid);
     printf("            sepc=%p stval=%p\n", r_sepc(), r_stval());
     p->killed = 1;

@@ -9,6 +9,9 @@
 #include "riscv.h"
 #include "defs.h"
 
+#define PA2INDEX(pa) (((uint64)(pa) - KERNBASE) / PGSIZE)
+#define NUM_PHYS_PAGES ((PHYSTOP - KERNBASE) / PGSIZE)
+
 void freerange(void *pa_start, void *pa_end);
 
 extern char end[]; // first address after kernel.
@@ -23,11 +26,28 @@ struct {
   struct run *freelist;
 } kmem;
 
+struct {
+  struct spinlock lock;
+  int count[NUM_PHYS_PAGES];
+} ref_struct;
+
 void
 kinit()
 {
-  initlock(&kmem.lock, "kmem"); // initialize the spinlock for the kernel memory allocator
+  initlock(&kmem.lock, "kmem");
+  initlock(&ref_struct.lock, "ref_count"); 
+
   freerange(end, (void*)PHYSTOP);
+}
+
+void 
+kref_inc(void *pa) {
+  int idx = PA2INDEX(pa);
+  if(pa < (void*)KERNBASE || pa >= (void*)PHYSTOP)
+    return;
+  acquire(&ref_struct.lock);
+  ref_struct.count[idx]++;
+  release(&ref_struct.lock);
 }
 
 void
@@ -35,27 +55,39 @@ freerange(void *pa_start, void *pa_end)
 {
   char *p;
   p = (char*)PGROUNDUP((uint64)pa_start);
-  for(; p + PGSIZE <= (char*)pa_end; p += PGSIZE)
+  for(; p + PGSIZE <= (char*)pa_end; p += PGSIZE) {
+    ref_struct.count[PA2INDEX(p)] = 1; 
+    
     kfree(p);
+  }
 }
 
 // Free the page of physical memory pointed at by pa,
 // which normally should have been returned by a
 // call to kalloc().  (The exception is when
 // initializing the allocator; see kinit above.)
-void
-kfree(void *pa)
-{
+void kfree(void *pa) {
   struct run *r;
-
   if(((uint64)pa % PGSIZE) != 0 || (char*)pa < end || (uint64)pa >= PHYSTOP)
     panic("kfree");
 
-  // Fill with junk to catch dangling refs.
+  int idx = PA2INDEX(pa);
+  acquire(&ref_struct.lock);
+  if(ref_struct.count[idx] <= 0) {
+    panic("kfree: reference count error");
+  }
+  ref_struct.count[idx]--;
+  
+  // 只有当引用计数归零时，才真正释放物理内存
+  if (ref_struct.count[idx] > 0) {
+    release(&ref_struct.lock);
+    return;
+  }
+  release(&ref_struct.lock);
+
+  // 原有的内存回收入队逻辑
   memset(pa, 1, PGSIZE);
-
   r = (struct run*)pa;
-
   acquire(&kmem.lock);
   r->next = kmem.freelist;
   kmem.freelist = r;
@@ -65,19 +97,21 @@ kfree(void *pa)
 // Allocate one 4096-byte page of physical memory.
 // Returns a pointer that the kernel can use.
 // Returns 0 if the memory cannot be allocated.
-void *
-kalloc(void)
-{
+void 
+*kalloc(void) {
   struct run *r;
-
   acquire(&kmem.lock);
   r = kmem.freelist;
   if(r)
     kmem.freelist = r->next;
   release(&kmem.lock);
 
-  if(r)
+  if(r) {
     memset((char*)r, 5, PGSIZE); // fill with junk
+    acquire(&ref_struct.lock);
+    ref_struct.count[PA2INDEX(r)] = 1;
+    release(&ref_struct.lock);
+  }
   return (void*)r;
 }
 
