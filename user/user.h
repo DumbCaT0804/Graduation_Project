@@ -1,5 +1,6 @@
 struct stat;
 struct memstat;
+struct fraginfo;
 
 // system calls
 int fork(void);
@@ -24,7 +25,9 @@ char* sbrk(int);
 int sleep(int);
 int uptime(void);
 int meminfo(struct memstat*);
-
+int pgaccess(void *base, int len, void *mask);
+int pgstat(int pid, void *base, int len, void *mask);
+int fraginfo(struct fraginfo*);
 // ulib.c
 int stat(const char*, struct stat*);
 char* strcpy(char*, const char*);

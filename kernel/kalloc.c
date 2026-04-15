@@ -101,3 +101,67 @@ kmeminfo(struct memstat *stat)
   stat->total_bytes = (uint64)PHYSTOP - PGROUNDUP((uint64)end);
   stat->allocated_bytes = stat->total_bytes - stat->free_bytes;
 }
+
+void
+calc_frag(struct fraginfo *info)
+{
+  info->total_free_pages = 0;
+  info->num_blocks = 0;
+  info->max_block_size = 0;
+
+  // 1. 临时分配一个页面作为 Bitmap (4096字节)
+  uint8 *bitmap = (uint8*)kalloc();
+  if(bitmap == 0){
+    // 如果内存完全耗尽，直接返回
+    return;
+  }
+  memset(bitmap, 0, PGSIZE);
+
+  // 2. 遍历 freelist，在位图中标记空闲页
+  acquire(&kmem.lock);
+  struct run *r = kmem.freelist;
+  while(r){
+    uint64 pa = (uint64)r;
+    if(pa >= KERNBASE && pa < PHYSTOP){
+      uint64 page_idx = (pa - KERNBASE) / PGSIZE;
+      bitmap[page_idx / 8] |= (1 << (page_idx % 8));
+    }
+    r = r->next;
+  }
+  release(&kmem.lock);
+
+  // 3. 扫描位图，统计连续块
+  uint64 max_pages = (PHYSTOP - KERNBASE) / PGSIZE;
+  int in_block = 0;
+  uint64 current_block_size = 0;
+
+  for(uint64 i = 0; i < max_pages; i++){
+    int is_free = bitmap[i / 8] & (1 << (i % 8));
+    
+    if(is_free){
+      info->total_free_pages++;
+      if(!in_block){
+        in_block = 1;            // 遇到新的连续块起点
+        info->num_blocks++;
+        current_block_size = 1;
+      } else {
+        current_block_size++;    // 块继续延伸
+      }
+    } else {
+      if(in_block){
+        // 连续块断开，更新最大块记录
+        if(current_block_size > info->max_block_size){
+          info->max_block_size = current_block_size;
+        }
+        in_block = 0;
+      }
+    }
+  }
+  // 处理物理内存末尾正好是空闲块的情况
+  if(in_block && current_block_size > info->max_block_size){
+    info->max_block_size = current_block_size;
+  }
+
+  // 4. 释放位图页面
+  kfree((void*)bitmap);
+}

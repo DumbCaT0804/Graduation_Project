@@ -189,7 +189,10 @@ UPROGS=\
 	$U/_wc\
 	$U/_zombie\
 	$U/_free\
-
+	$U/_pgaccess_test\
+	$U/_monitor\
+	$U/_dummy_work\
+	$U/_frag\
 
 
 ifeq ($(LAB),$(filter $(LAB), lock))

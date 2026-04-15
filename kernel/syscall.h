@@ -21,3 +21,6 @@
 #define SYS_mkdir  20
 #define SYS_close  21
 #define SYS_meminfo 22
+#define SYS_pgaccess 23
+#define SYS_pgstat 24
+#define SYS_fraginfo 25

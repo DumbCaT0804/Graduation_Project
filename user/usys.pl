@@ -37,3 +37,6 @@ entry("sbrk");
 entry("sleep");
 entry("uptime");
 entry("meminfo");
+entry("pgaccess");
+entry("pgstat");
+entry("fraginfo");
