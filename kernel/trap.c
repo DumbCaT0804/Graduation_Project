@@ -67,10 +67,31 @@ usertrap(void)
     syscall();
   } else if((which_dev = devintr()) != 0){
     // ok
+  } else if (r_scause() == 13 || r_scause() == 15) {
+    uint64 fault_va = r_stval();
+
+    if (fault_va >= p->sz || fault_va < p->trapframe->sp) {
+      printf("usertrap: out of bounds or guard page access, va=%p, pid=%d\n", fault_va, p->pid);
+      p->killed = 1; 
+    } else {
+      char *mem = kalloc();
+      if (mem == 0) {
+        printf("usertrap: out of memory\n");
+        p->killed = 1;
+      } else {
+        memset(mem, 0, PGSIZE);
+        uint64 align_va = PGROUNDDOWN(fault_va);
+        
+        if (mappages(p->pagetable, align_va, PGSIZE, (uint64)mem, PTE_W|PTE_R|PTE_U) != 0) {
+          kfree(mem);
+          p->killed = 1; 
+        }
+      }
+    }
   } else {
     printf("usertrap(): unexpected scause %p pid=%d\n", r_scause(), p->pid);
     printf("            sepc=%p stval=%p\n", r_sepc(), r_stval());
-    setkilled(p);
+    p->killed = 1;
   }
 
   if(killed(p))

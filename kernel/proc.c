@@ -6,6 +6,8 @@
 #include "proc.h"
 #include "defs.h"
 
+#define STACK_CANARY 0xDEADBEEFCAFEBABE
+
 struct cpu cpus[NCPU];
 
 struct proc proc[NPROC];
@@ -145,6 +147,9 @@ found:
   memset(&p->context, 0, sizeof(p->context));
   p->context.ra = (uint64)forkret;
   p->context.sp = p->kstack + PGSIZE;
+
+  uint64 *stack_bottom = (uint64*) p->kstack;
+  *stack_bottom = STACK_CANARY;
 
   return p;
 }

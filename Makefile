@@ -193,6 +193,7 @@ UPROGS=\
 	$U/_monitor\
 	$U/_dummy_work\
 	$U/_frag\
+	$U/_lazytest
 
 
 ifeq ($(LAB),$(filter $(LAB), lock))

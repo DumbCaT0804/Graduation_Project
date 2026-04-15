@@ -38,16 +38,21 @@ sys_wait(void)
   return wait(p);
 }
 
-uint64
-sys_sbrk(void)
-{
-  uint64 addr;
+uint64 sys_sbrk(void) {
   int n;
-
   argint(0, &n);
-  addr = myproc()->sz;
-  if(growproc(n) < 0)
-    return -1;
+  
+  struct proc *p = myproc();
+  uint64 addr = p->sz; // 记录旧的堆顶地址，作为系统调用的返回值
+
+  // 轻量化改造：如果是申请内存，仅增加进程虚拟地址空间的记录，不实际分配物理页
+  if (n > 0) {
+    p->sz += n; 
+  } else if (n < 0) {
+    // 如果是释放内存，依然需要立即解除页表映射并回收物理内存，防止泄漏
+    p->sz = uvmdealloc(p->pagetable, p->sz, p->sz + n);
+  }
+
   return addr;
 }
 
