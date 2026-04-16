@@ -7,6 +7,8 @@
 #include "fs.h"
 #include "spinlock.h"
 #include "proc.h"
+#include "sleeplock.h"
+#include "file.h"
 /*
  * the kernel's page table.
  */
@@ -474,28 +476,63 @@ int cow_alloc(pagetable_t pagetable, uint64 va) {
   va = PGROUNDDOWN(va);
   pte_t *pte = walk(pagetable, va, 0);
   
-  // 1. 如果页表项不存在，或有效位为 0，说明它是【延迟分配页】，返回 -2
   if (pte == 0 || (*pte & PTE_V) == 0) return -2; 
   
-  // 2. 如果没有 COW 标记，说明它也不是 COW 页，返回 -2
   if ((*pte & PTE_COW) == 0) return -2; 
 
-  // 3. 确信是 COW 页，开始深拷贝
   uint64 pa = PTE2PA(*pte);
   char *new_page = kalloc();
-  if (new_page == 0) return -1; // OOM 致命错误，返回 -1
+  if (new_page == 0) return -1; 
   
   memmove(new_page, (char*)pa, PGSIZE);
   
   uint flags = PTE_FLAGS(*pte);
-  flags = (flags & ~PTE_COW) | PTE_W; // 清除 COW，恢复写权限
+  flags = (flags & ~PTE_COW) | PTE_W; 
   
   uvmunmap(pagetable, va, 1, 0); 
   if (mappages(pagetable, va, PGSIZE, (uint64)new_page, flags) != 0) {
     kfree(new_page);
-    return -1; // 映射失败，返回 -1
+    return -1; 
   }
   
-  kfree((void*)pa); // 减少原共享页的引用计数
-  return 0; // COW 处理成功
+  kfree((void*)pa); 
+  return 0; 
+}
+
+int mmap_alloc(pagetable_t pagetable, uint64 va) {
+  struct proc *p = myproc();
+  struct vma *v = 0;
+
+  for (int i = 0; i < NVMA; i++) {
+    if (p->vmas[i].valid && va >= p->vmas[i].addr && va < p->vmas[i].addr + p->vmas[i].length) {
+      v = &p->vmas[i];
+      break;
+    }
+  }
+  if (v == 0) return -2; 
+
+  va = PGROUNDDOWN(va);
+  char *mem = kalloc();
+  if (mem == 0) return -1; // OOM
+  memset(mem, 0, PGSIZE);
+
+  uint64 file_offset = v->offset + (va - v->addr);
+  uint64 read_len = PGSIZE;
+  if (va + PGSIZE > v->addr + v->length) {
+    read_len = (v->addr + v->length) - va;
+  }
+
+  ilock(v->vfile->ip);
+  readi(v->vfile->ip, 0, (uint64)mem, file_offset, read_len);
+  iunlock(v->vfile->ip);
+
+  int pte_flags = PTE_U;
+  if (v->prot & PROT_READ)  pte_flags |= PTE_R;
+  if (v->prot & PROT_WRITE) pte_flags |= PTE_W;
+
+  if (mappages(pagetable, va, PGSIZE, (uint64)mem, pte_flags) != 0) {
+    kfree(mem);
+    return -1;
+  }
+  return 0;
 }

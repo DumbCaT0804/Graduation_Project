@@ -195,6 +195,8 @@ UPROGS=\
 	$U/_frag\
 	$U/_lazytest\
 	$U/_cowtest\
+	$U/_mmaptest\
+	$U/_membench\
 
 ifeq ($(LAB),$(filter $(LAB), lock))
 UPROGS += \

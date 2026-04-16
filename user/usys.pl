@@ -40,3 +40,5 @@ entry("meminfo");
 entry("pgaccess");
 entry("pgstat");
 entry("fraginfo");
+entry("mmap");
+entry("munmap");

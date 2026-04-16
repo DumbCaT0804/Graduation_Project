@@ -503,3 +503,122 @@ sys_pipe(void)
   }
   return 0;
 }
+
+uint64
+sys_mmap(void)
+{
+  uint64 addr, length;
+  int prot = 0, flags = 0, fd = 0, offset = 0;
+  struct file *f = 0;              
+  struct proc *p = myproc();
+  argaddr(0, &addr);
+  argint(1, (int*)&length);
+  argint(2, &prot);
+  argint(3, &flags);
+  argfd(4, &fd, &f);
+  argint(5, &offset);
+
+  (void)fd; 
+
+  
+  if (f == 0) {
+    return -1;
+  }
+
+  if ((flags & MAP_SHARED) && (prot & PROT_WRITE) && (f->writable == 0)) {
+    return -1; 
+  }
+
+  // 寻找一个空闲的 VMA
+  struct vma *v = 0;
+  for (int i = 0; i < NVMA; i++) {
+    if (p->vmas[i].valid == 0) {
+      v = &p->vmas[i];
+      break;
+    }
+  }
+  
+  if (v == 0) return -1; // 进程 VMA 数量已达上限
+
+  // 分配虚拟地址（从 MAXVA - 2 * PGSIZE 向下生长）
+  uint64 mmap_base = MAXVA - 2 * PGSIZE; 
+  for (int i = 0; i < NVMA; i++) {
+    if (p->vmas[i].valid && p->vmas[i].addr < mmap_base) {
+      mmap_base = p->vmas[i].addr;
+    }
+  }
+  v->addr = PGROUNDDOWN(mmap_base - length);
+
+  // 绑定映射参数
+  v->valid = 1;
+  v->length = length;
+  v->prot = prot;
+  v->flags = flags;
+  v->offset = offset;
+  v->vfile = f;
+
+  // 增加文件引用计数，防止 VMA 使用期间文件被意外 close 导致数据损坏
+  filedup(f); 
+
+  return v->addr;
+}
+
+uint64
+sys_munmap(void)
+{
+  uint64 addr, length;
+  struct proc *p = myproc();
+
+  argaddr(0, &addr);
+  argint(1, (int*)&length);
+
+  // 查找对应的 VMA
+  struct vma *v = 0;
+  for (int i = 0; i < NVMA; i++) {
+    if (p->vmas[i].valid && addr >= p->vmas[i].addr && addr < p->vmas[i].addr + p->vmas[i].length) {
+      v = &p->vmas[i];
+      break;
+    }
+  }
+  if (v == 0) return -1; // 找不到对应的映射区
+
+  // 遍历需要解除映射的每一页，处理脏页回写
+  uint64 start_va = PGROUNDDOWN(addr);
+  uint64 end_va = PGROUNDUP(addr + length);
+
+  for (uint64 va = start_va; va < end_va; va += PGSIZE) {
+    pte_t *pte = walk(p->pagetable, va, 0);
+    // 如果页表存在且有效
+    if (pte != 0 && (*pte & PTE_V)) {
+      // 核心机制：检查是否为 SHARED 且 PTE_D（被修改过的脏页）
+      if ((v->flags & MAP_SHARED) && (*pte & PTE_D)) {
+        uint64 pa = PTE2PA(*pte);
+        uint64 file_offset = v->offset + (va - v->addr);
+        uint64 write_len = PGSIZE;
+        if (va + PGSIZE > v->addr + v->length) {
+          write_len = (v->addr + v->length) - va;
+        }
+
+        // xv6 规范：写入文件需要包裹在 begin_op 和 end_op 事务中
+        begin_op();
+        ilock(v->vfile->ip);
+        // 将内存中的脏数据回写到文件系统的对应偏移处
+        writei(v->vfile->ip, 0, pa, file_offset, write_len);
+        iunlock(v->vfile->ip);
+        end_op();
+
+        // 回写完成后，清除 PTE_D 脏标志位
+        *pte &= ~PTE_D;
+      }
+      
+      // 解除物理页映射
+      uvmunmap(p->pagetable, va, 1, 1);
+    }
+  }
+
+  // 更新 VMA 状态：释放该 VMA 结构并关闭文件
+  v->valid = 0;
+  fileclose(v->vfile); // 减少文件引用计数
+
+  return 0;
+}

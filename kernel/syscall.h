@@ -24,3 +24,5 @@
 #define SYS_pgaccess 23
 #define SYS_pgstat 24
 #define SYS_fraginfo 25
+#define SYS_mmap   26
+#define SYS_munmap 27

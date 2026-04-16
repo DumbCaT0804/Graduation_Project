@@ -5,6 +5,9 @@
 #include "spinlock.h"
 #include "proc.h"
 #include "defs.h"
+#include "fs.h"
+#include "sleeplock.h" 
+#include "file.h"
 
 #define STACK_CANARY 0xDEADBEEFCAFEBABE
 
@@ -313,6 +316,13 @@ fork(void)
       np->ofile[i] = filedup(p->ofile[i]);
   np->cwd = idup(p->cwd);
 
+  for(i = 0; i < NVMA; i++) {
+    if(p->vmas[i].valid) {
+      np->vmas[i] = p->vmas[i];           // 拷贝 VMA 结构体信息
+      filedup(np->vmas[i].vfile);         // 增加底层文件的引用计数
+    }
+  }
+
   safestrcpy(np->name, p->name, sizeof(p->name));
 
   pid = np->pid;
@@ -362,6 +372,42 @@ exit(int status)
       struct file *f = p->ofile[fd];
       fileclose(f);
       p->ofile[fd] = 0;
+    }
+  }
+
+  for (int i = 0; i < NVMA; i++) {
+    if (p->vmas[i].valid) {
+      struct vma *v = &p->vmas[i];
+      
+      // 如果是共享映射，强制检查并回写脏页
+      if (v->flags & MAP_SHARED) {
+        for (uint64 va = v->addr; va < v->addr + v->length; va += PGSIZE) {
+          pte_t *pte = walk(p->pagetable, va, 0);
+          // 如果页表存在，并且打上了脏位标记 (PTE_D)
+          if (pte != 0 && (*pte & PTE_V) && (*pte & PTE_D)) {
+            uint64 pa = PTE2PA(*pte);
+            uint64 file_offset = v->offset + (va - v->addr);
+            uint64 write_len = PGSIZE;
+            if (va + PGSIZE > v->addr + v->length) {
+              write_len = (v->addr + v->length) - va;
+            }
+
+            begin_op();
+            ilock(v->vfile->ip);
+            writei(v->vfile->ip, 1, pa, file_offset, write_len);
+            iunlock(v->vfile->ip);
+            end_op();
+            
+            *pte &= ~PTE_D; // 清除脏位
+          }
+        }
+      }
+      
+      // 我们不需要在这里手动 uvmunmap，因为紧接着系统就会调用 proc_freepagetable 
+      // 统一释放整个进程的虚拟内存映射和物理页。
+      
+      fileclose(v->vfile); // 释放文件引用
+      v->valid = 0;        // 标记 VMA 为空闲
     }
   }
 

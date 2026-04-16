@@ -1,4 +1,13 @@
 // Saved registers for kernel context switches.
+struct file; 
+#define NVMA 16
+// VMA 状态与标志位
+#define PROT_NONE       0x0
+#define PROT_READ       0x1
+#define PROT_WRITE      0x2
+#define MAP_SHARED      0x01
+#define MAP_PRIVATE     0x02
+
 struct context {
   uint64 ra;
   uint64 sp;
@@ -82,6 +91,17 @@ struct trapframe {
 enum procstate { UNUSED, USED, SLEEPING, RUNNABLE, RUNNING, ZOMBIE };
 
 // Per-process state
+
+struct vma {
+  int valid;          // VMA 是否被占用 (1: 占用, 0: 空闲)
+  uint64 addr;        // 映射的起始虚拟地址
+  int length;         // 映射的长度（字节）
+  int prot;           // 权限 (PROT_READ, PROT_WRITE)
+  int flags;          // 标志位 (MAP_SHARED 等)
+  struct file *vfile; // 绑定的文件结构体指针
+  int offset;         // 文件内偏移量
+};
+
 struct proc {
   struct spinlock lock;
 
@@ -104,4 +124,6 @@ struct proc {
   struct file *ofile[NOFILE];  // Open files
   struct inode *cwd;           // Current directory
   char name[16];               // Process name (debugging)
+  struct vma vmas[NVMA];
 };
+

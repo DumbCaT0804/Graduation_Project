@@ -33,6 +33,7 @@ trapinithart(void)
 // handle an interrupt, exception, or system call from user space.
 // called from trampoline.S
 //
+// kernel/trap.c
 void
 usertrap(void)
 {
@@ -41,72 +42,76 @@ usertrap(void)
   if((r_sstatus() & SSTATUS_SPP) != 0)
     panic("usertrap: not from user mode");
 
-  // send interrupts and exceptions to kerneltrap(),
-  // since we're now in the kernel.
   w_stvec((uint64)kernelvec);
 
   struct proc *p = myproc();
-  
-  // save user program counter.
   p->trapframe->epc = r_sepc();
   
   if(r_scause() == 8){
     // system call
     if(killed(p))
       exit(-1);
-
-    // sepc points to the ecall instruction,
-    // but we want to return to the next instruction.
     p->trapframe->epc += 4;
-
-    // an interrupt will change sepc, scause, and sstatus,
-    // so enable only now that we're done with those registers.
     intr_on();
-
     syscall();
   } else if((which_dev = devintr()) != 0){
     // ok
   } else if (r_scause() == 13 || r_scause() == 15) {
     uint64 fault_va = r_stval();
-    int is_lazy = 1; // 默认假设需要走延迟分配逻辑
+    
+    // ==========================================
+    // 机制 1: 优先尝试 mmap 内存映射缺页
+    // ==========================================
+    int mmap_ret = mmap_alloc(p->pagetable, fault_va);
+    if (mmap_ret == 0) {
+      // mmap 分配成功，直接放行，跳出整个 if-else 链
+    } else if (mmap_ret == -1) {
+      printf("usertrap: mmap allocation failed\n");
+      p->killed = 1; // 致命错误
+    } else if (mmap_ret == -2) {
+      
+      // ==========================================
+      // 不是 mmap 区域，进入 机制 2 和 机制 3
+      // ==========================================
+      int is_lazy = 1; // 默认假设需要走延迟分配逻辑
 
-    // 1. 优先处理 COW (写时复制) - 仅针对 Store Page Fault (15)
-    // 注意：这里绝不能做 p->trapframe->sp 的边界拦截，因为栈页和数据页也可能是 COW 共享页！
-    if (r_scause() == 15) {
-      int cow_ret = cow_alloc(p->pagetable, fault_va);
-      if (cow_ret == 0) {
-        is_lazy = 0; // COW 处理成功，取消延迟分配动作
-      } else if (cow_ret == -1) {
-        printf("usertrap: COW allocation failed (OOM)\n");
-        p->killed = 1;
-        is_lazy = 0; // 发生致命错误，杀死进程，取消延迟分配动作
-      }
-      // 如果 cow_ret == -2，说明这不是 COW 页，is_lazy 保持为 1，交由下方的延迟分配处理
-    }
-
-    // 2. 处理延迟分配 (Lazy Allocation)
-    if (is_lazy && p->killed == 0) {
-      // 只有在确定是延迟分配时，才进行严厉的边界检查！
-      // 延迟分配的合法虚拟地址必须在堆区：即小于 p->sz，且不能越界到栈或 Guard Page 下方
-      if (fault_va >= p->sz || fault_va < p->trapframe->sp) {
-        printf("usertrap: out of bounds or guard page access, va=%p, pid=%d\n", fault_va, p->pid);
-        p->killed = 1; 
-      } else {
-        char *mem = kalloc();
-        if (mem == 0) {
-          printf("usertrap: out of memory (Lazy Alloc)\n");
+      // 机制 2: 尝试 COW (仅针对写异常 15)
+      if (r_scause() == 15) {
+        int cow_ret = cow_alloc(p->pagetable, fault_va);
+        if (cow_ret == 0) {
+          is_lazy = 0; // COW 成功，取消延迟分配
+        } else if (cow_ret == -1) {
+          printf("usertrap: COW allocation failed (OOM)\n");
           p->killed = 1;
+          is_lazy = 0;
+        }
+        // 如果返回 -2，说明不是 COW 页面，is_lazy 保持为 1
+      }
+
+      // 机制 3: 最后的防线 - 延迟分配 (Lazy Allocation)
+      if (is_lazy && p->killed == 0) {
+        // 严厉的边界检查：必须在合法的堆区
+        if (fault_va >= p->sz || fault_va < p->trapframe->sp) {
+          printf("usertrap: out of bounds or guard page access, va=%p, pid=%d\n", fault_va, p->pid);
+          p->killed = 1; 
         } else {
-          memset(mem, 0, PGSIZE);
-          uint64 align_va = PGROUNDDOWN(fault_va);
-          
-          if (mappages(p->pagetable, align_va, PGSIZE, (uint64)mem, PTE_W|PTE_R|PTE_U) != 0) {
-            kfree(mem);
-            p->killed = 1; 
+          char *mem = kalloc();
+          if (mem == 0) {
+            printf("usertrap: out of memory (Lazy Alloc)\n");
+            p->killed = 1;
+          } else {
+            memset(mem, 0, PGSIZE);
+            uint64 align_va = PGROUNDDOWN(fault_va);
+            if (mappages(p->pagetable, align_va, PGSIZE, (uint64)mem, PTE_W|PTE_R|PTE_U) != 0) {
+              kfree(mem);
+              p->killed = 1; 
+            }
           }
         }
-      }
-    }
+      } // end Lazy Allocation
+      
+    } // end mmap_ret == -2
+
   } else {
     // 处理其他未知的 Trap
     printf("usertrap(): unexpected scause %p pid=%d\n", r_scause(), p->pid);
@@ -114,10 +119,10 @@ usertrap(void)
     p->killed = 1;
   }
 
+  // 统一的退出点 (取代了原来的 end_trap)
   if(killed(p))
     exit(-1);
 
-  // give up the CPU if this is a timer interrupt.
   if(which_dev == 2)
     yield();
 
