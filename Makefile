@@ -197,6 +197,8 @@ UPROGS=\
 	$U/_cowtest\
 	$U/_mmaptest\
 	$U/_membench\
+	$U/_oom_stress_test\
+	$U/_out_of_bounds_test\
 
 ifeq ($(LAB),$(filter $(LAB), lock))
 UPROGS += \
